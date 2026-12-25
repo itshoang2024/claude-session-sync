@@ -1,0 +1,8 @@
+* text=auto
+
+# Shell and Python need LF: a CRLF shebang line does not run.
+*.py      text eol=lf
+*.command text eol=lf
+
+# Batch files are parsed reliably only with CRLF.
+*.cmd     text eol=crlf

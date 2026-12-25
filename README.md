@@ -55,9 +55,10 @@ from, is stored once per account.
 
 ```mermaid
 flowchart LR
-    A["Index for account A<br/>titles and pointers"] -->|points to| T[("Transcripts<br/>shared by every account")]
-    B["Index for account B<br/>titles and pointers"] -->|points to| T
-    A <-->|"sync copies missing entries"| B
+    S(["claude-session-sync"]) -.->|"copies missing entries"| A["Index for account A<br/>titles and pointers"]
+    S -.->|"copies missing entries"| B["Index for account B<br/>titles and pointers"]
+    A -->|points to| T[("Transcripts<br/>shared by every account")]
+    B -->|points to| T
 ```
 
 When you sign in with another account, the app reads that account's index. Your other

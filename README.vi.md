@@ -59,9 +59,10 @@ thoại, thì lưu riêng cho từng tài khoản.
 
 ```mermaid
 flowchart LR
-    A["Chỉ mục của tài khoản A<br/>tiêu đề và con trỏ"] -->|trỏ tới| T[("Transcript<br/>dùng chung cho mọi tài khoản")]
-    B["Chỉ mục của tài khoản B<br/>tiêu đề và con trỏ"] -->|trỏ tới| T
-    A <-->|"đồng bộ chép các mục còn thiếu"| B
+    S(["claude-session-sync"]) -.->|"chép các mục còn thiếu"| A["Chỉ mục của tài khoản A<br/>tiêu đề và con trỏ"]
+    S -.->|"chép các mục còn thiếu"| B["Chỉ mục của tài khoản B<br/>tiêu đề và con trỏ"]
+    A -->|trỏ tới| T[("Transcript<br/>dùng chung cho mọi tài khoản")]
+    B -->|trỏ tới| T
 ```
 
 Khi bạn đăng nhập bằng tài khoản khác, app đọc chỉ mục của tài khoản đó. Các hội thoại

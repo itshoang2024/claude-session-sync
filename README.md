@@ -1,86 +1,117 @@
 # claude-session-sync
 
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platform: macOS and Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey.svg)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+
+**English** | [Tiếng Việt](README.vi.md)
+
 Keeps your Claude Code conversation list in the Claude Desktop app visible after you
 switch between Anthropic accounts on the same computer.
 
-> **Unofficial.** This project is not affiliated with, endorsed by, or supported by
-> Anthropic. "Claude" is a trademark of Anthropic. The tool reads and writes files that
-> belong to the Claude Desktop app and relies on an on-disk layout that is not documented
-> and can change with any app update. Use it at your own risk.
+> [!WARNING]
+> **Conversations cross account boundaries.** After a sync, a conversation started under
+> one account (for example a work account) can be opened and continued under any other
+> account signed in on this computer. Continuing it sends its earlier content through
+> that other account. If your organisation requires its data to stay in its own account,
+> do not use this tool there. There is no option to exclude an account.
 
-## The problem
+> [!NOTE]
+> **Unofficial.** Not affiliated with, endorsed by, or supported by Anthropic. "Claude" is
+> a trademark of Anthropic. The tool relies on an undocumented on-disk layout that can
+> change with any app update, so it may stop working. Use it at your own risk.
 
-Claude Desktop stores two separate things for every Claude Code conversation:
+## Quick start
 
-| What | Per account? |
+1. Sign in to Claude Desktop at least once with each of your accounts.
+2. Download this repository (**Code > Download ZIP**) and unzip it, or clone it:
+
+   ```bash
+   git clone https://github.com/itshoang2024/claude-session-sync.git
+   ```
+
+3. Double-click the file for your system. Do this from Finder or File Explorer, not from
+   inside Claude Desktop, because the app is restarted.
+
+   | System | Double-click |
+   |---|---|
+   | macOS | `sync-sessions.command` |
+   | Windows | `sync-sessions.cmd` |
+
+4. Claude Desktop restarts. Every account now lists every conversation.
+
+> [!TIP]
+> To see what would change without writing anything, run a [dry run](#use-it-from-a-terminal)
+> first. Every real run takes a backup before it writes, and you can [undo](#undo) it.
+
+Nothing to install: macOS uses the system Python (`/usr/bin/python3`, part of the Xcode
+Command Line Tools) and Windows uses the built-in Windows PowerShell 5.1.
+
+## How it works
+
+Claude Desktop keeps two things for each Claude Code conversation. The transcript is
+shared by every account. The index entry, which is what the conversation list is built
+from, is stored once per account.
+
+```mermaid
+flowchart LR
+    A["Index for account A<br/>titles and pointers"] -->|points to| T[("Transcripts<br/>shared by every account")]
+    B["Index for account B<br/>titles and pointers"] -->|points to| T
+    A <-->|"sync copies missing entries"| B
+```
+
+When you sign in with another account, the app reads that account's index. Your other
+conversations are still on disk, but they are not listed. This tool copies the index
+entries into every account's folder. It never modifies or deletes a transcript.
+
+| | Account A lists | Account B lists |
+|---|---|---|
+| Before | 12 conversations | 3 conversations |
+| After a sync and an app restart | 15 conversations | 15 conversations |
+
+## What a run looks like
+
+A dry run on a computer with two accounts. The names and IDs here are made up, and the
+account IDs are shortened.
+
+```text
+$ python3 claude-session-sync.py sync --dry-run
+[sync] index : ~/Library/Application Support/Claude/claude-code-sessions
+[sync] trans : ~/.claude/projects
+[sync] 2 accounts, 4 distinct sessions
+[sync] copy    a1b2c3d4-...: Draft release notes   [/Users/you/code/webshop]
+[sync] copy    e5f6a7b8-...: Fix login redirect loop   [/Users/you/code/webshop]
+[sync] update  e5f6a7b8-...: Refactor payment tests   [transcript c3000000 -> c9000000]
+[ ok ] dry run: would copy 2, update 1, leave 4, deleted-here 1
+```
+
+| Word | Meaning |
 |---|---|
-| The transcript (the real conversation) | No, shared by every account |
-| A small index file (title, working folder, model, pointer to the transcript) | **Yes** |
+| `copy` | The account did not have this conversation. It gets the index entry. |
+| `update` | The account had an older entry. Another account continued or rewound the conversation, so the entry is refreshed. |
+| `leave` / `unchanged` | Already up to date. |
+| `deleted-here` | You deleted this conversation in that account, so it is not copied back there. |
 
-When you sign in with another account, the app reads that account's index folder. The
-conversations you created under the first account are still on disk, but they are no
-longer listed.
+## Use it from a terminal
 
-This tool copies the index files into every account's folder, so every account lists
-every conversation. It never modifies or deletes a transcript.
-
-## Read this first
-
-- **Conversations cross account boundaries.** After a sync, a conversation started under
-  one account (for example a work or organisation account) is listed under every other
-  account signed in on this computer, and can be continued there. Continuing it sends the
-  earlier content of that conversation through the other account. If your employer or
-  organisation requires its data to stay inside its own account, do not use this tool on
-  that computer. There is no option to exclude an account.
-- **You are responsible for your own accounts.** Check that the way you use several
-  accounts is allowed by Anthropic's terms and by your organisation's policy. This tool
-  does not sign in, switch accounts, share credentials, or change any usage limit. It
-  only copies local index files.
-- **It can break.** The folder layout below was worked out by observation. If an app
-  update changes it, the tool may stop working or do nothing. Run `list` and a dry run
-  first, and keep the automatic backups on.
-- **Windows is less tested than macOS.** The automated tests cover the macOS script only.
-
-## Requirements
-
-| Platform | Needs |
-|---|---|
-| macOS | The system Python at `/usr/bin/python3` (installed with the Xcode Command Line Tools). No extra packages. |
-| Windows 10 / 11 | Windows PowerShell 5.1, which is built in. |
-
-On both: Claude Desktop, with every account signed in at least once. An account's folder
-only exists after its first sign-in.
-
-## Install
-
-Download or clone this repository into any folder. There is nothing to build.
-
-On macOS, a downloaded `.command` file may be blocked the first time you double-click
-it. Allow it in System Settings > Privacy & Security, or run the commands from Terminal
-instead. If the file is not executable, run `chmod +x *.command` once.
-
-## Use
-
-Do not start a sync that restarts the app from inside the app itself: the restart closes
-the Claude Code session you are typing in.
-
-The app only reads the index when it starts, so newly mirrored conversations appear after
-a restart.
+The app only reads the index when it starts, so mirrored conversations appear after a
+restart. A run that restarts the app closes any Claude Code session open inside it.
 
 ### macOS
 
-Double-click **`sync-sessions.command`** in Finder. It quits Claude Desktop (a normal
-Cmd+Q), mirrors the index, and opens the app again.
-
-From Terminal:
+Show accounts and conversations, without writing anything:
 
 ```bash
 python3 claude-session-sync.py list
 ```
 
+Preview a sync:
+
 ```bash
 python3 claude-session-sync.py sync --dry-run
 ```
+
+Sync and restart the app:
 
 ```bash
 python3 claude-session-sync.py sync --restart-app
@@ -88,34 +119,35 @@ python3 claude-session-sync.py sync --restart-app
 
 ### Windows
 
-Double-click **`sync-sessions.cmd`** in File Explorer. It mirrors the index, then closes
-and reopens Claude Desktop.
-
-From a terminal:
+Show accounts and conversations, without writing anything:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -Mode List
 ```
 
+Preview a sync:
+
 ```bash
 powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -Mode Sync -DryRun
 ```
+
+Sync and restart the app:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -Mode Sync -RestartApp
 ```
 
-## Modes
+### Modes
 
 | macOS | Windows | Does |
 |---|---|---|
 | `list` | `-Mode List` | Show every account, organisation and session. `!` marks an entry whose transcript is gone. Writes nothing. |
-| `sync` | `-Mode Sync` | Mirror index files into every account folder. This is the default. |
+| `sync` | `-Mode Sync` | Mirror index entries into every account folder. This is the default. |
 | `backup` | `-Mode Backup` | Snapshot the whole index tree. |
 | `restore` | `-Mode Restore` | Restore the newest snapshot, or the one you name. |
-| `watch` | `-Mode Watch` | Keep running and sync a few seconds after the app writes an index file. |
+| `watch` | `-Mode Watch` | Keep running and sync a few seconds after the app writes an index entry. |
 
-## Options
+### Options
 
 | macOS | Windows | Does |
 |---|---|---|
@@ -137,61 +169,85 @@ powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -Mode Sync -R
   conversation activity. This matters after a rewind: the app starts a new transcript
   file, and only the account that rewound points its index at it. Without the update, the
   other accounts keep opening the old transcript, which stops at the rewound turn. The
-  update keeps the target account's own connector and tool settings
-  (`remoteMcpServersConfig`, `enabledMcpTools`, `toolSurfaceSnapshot`).
+  update keeps the target account's own connector and tool settings.
 - **Skips** an entry whose transcript file no longer exists, unless you ask for orphans.
-- **Does not bring back a deleted conversation.** When you delete a conversation, the app
-  leaves a `deleted_<sessionId>` marker in that account's folder. Sync will not copy the
-  conversation back into that account (reported as `deleted-here`). The deletion is not
-  propagated: other accounts keep their entry.
-- **Never deletes** an index file or a transcript.
+- **Does not bring back a deleted conversation.** The deletion is not propagated either:
+  other accounts keep their entry.
+- **Never deletes** an index entry or a transcript.
 - **Backs up** the whole index tree before the first write of a run, and keeps the newest
   20 snapshots.
 
-If an account belongs to several organisations, new entries go into that account's most
-recently used organisation folder.
-
 ## Undo
 
-Every run that writes something takes a snapshot first. To go back to the newest one:
+Every run that writes something takes a snapshot first. To go back to the newest one,
+run the command for your system, then restart the app.
+
+**macOS**
 
 ```bash
 python3 claude-session-sync.py restore
 ```
+
+**Windows**
 
 ```bash
 powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -Mode Restore
 ```
 
 Restore copies the snapshot over the current index. It does not remove entries that were
-added after the snapshot was taken. Restart the app afterwards.
+added after the snapshot was taken.
 
 ## Automate it
 
-Pick one.
+Pick one of the two.
 
-**At login.** This is the lightest option and covers the usual flow of switching account
-and restarting the app.
+### Option 1: sync at login
+
+The lightest option. It covers the usual flow of switching account and restarting the app.
+
+**macOS**
 
 ```bash
 python3 claude-session-sync.py --install-agent
 ```
 
+**Windows**
+
 ```bash
 powershell -ExecutionPolicy Bypass -File .\claude-session-sync.ps1 -InstallTask
 ```
 
-On macOS this installs a per-user launch agent at
-`~/Library/LaunchAgents/local.claude-session-sync.plist` and logs to
-`~/Library/Logs/claude-session-sync.log`. On Windows it registers a scheduled task named
-`ClaudeSessionSync`. Both run a sync without a backup and both point at the script's
-current location, so install again after you move the folder.
+This points at the script's current location, so run it again after you move the folder.
+Remove it with `--uninstall-agent` (macOS) or `-UninstallTask` (Windows).
 
-**Live.** Leave `watch-sessions.command` (macOS) or `watch-sessions.cmd` (Windows)
-running. New conversations are mirrored within seconds, so they are already in the other
-account's folder before you switch.
+### Option 2: sync live
 
-## Where the files are
+Leave `watch-sessions.command` (macOS) or `watch-sessions.cmd` (Windows) running. New
+conversations are mirrored within seconds, so they are already in the other account's
+folder before you switch.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| The sync reported copies, but the list in the app did not change. | The app reads the index only at startup. Quit it completely (Cmd+Q on macOS, the tray icon on Windows) and open it again, or use the restart option. |
+| `only 1 account folder(s) found` | An account's folder exists only after its first sign-in. Sign in once with the other account, then run the sync again. |
+| `account ... has no org folder yet` | Open Claude Desktop once with that account, then run the sync again. |
+| macOS refuses to open the `.command` file. | Allow it in System Settings > Privacy & Security, or run the commands from Terminal. If the file is not executable, run `chmod +x *.command` once. |
+| `Claude Desktop did not quit` | The app is waiting on something. Quit it yourself and run the sync again. |
+| A conversation opens empty. | Its transcript file is gone. `list` marks these with `!`. They are only mirrored when you ask for orphans. |
+| A deleted conversation did not come back. | Intended. See `deleted-here` above. |
+| A conversation stops at an older point in one account. | It was rewound or continued in another account. Run the sync again to refresh the entry. |
+| `session store not found` | Claude Code has not been used in Claude Desktop on this computer, or an app update changed the layout. |
+| A synced entry went back to its old state after you quit the app. | Claude Desktop may rewrite index entries when it exits. Sync after closing it, or use the restart option. |
+
+Do not open the same conversation in two app windows at once: both accounts write to one
+shared transcript.
+
+## Reference
+
+<details>
+<summary>Where the files are</summary>
 
 ### macOS
 
@@ -199,7 +255,9 @@ account's folder before you switch.
 |---|---|
 | Transcripts | `~/.claude/projects/<encoded-cwd>/<cliSessionId>.jsonl`, or `$CLAUDE_CONFIG_DIR/projects` when that variable is set |
 | Session index | `~/Library/Application Support/Claude/claude-code-sessions/<accountId>/<orgId>/local_<sessionId>.json` |
+| Deleted marker | `deleted_<sessionId>` next to the index entries |
 | Backups | `~/Library/Application Support/Claude/claude-code-sessions-backups/<yyyyMMdd-HHmmss>` |
+| Launch agent | `~/Library/LaunchAgents/local.claude-session-sync.plist`, log in `~/Library/Logs/claude-session-sync.log` |
 
 ### Windows
 
@@ -207,7 +265,9 @@ account's folder before you switch.
 |---|---|
 | Transcripts | `%USERPROFILE%\.claude\projects\<encoded-cwd>\<cliSessionId>.jsonl`, or `%CLAUDE_CONFIG_DIR%\projects` when that variable is set |
 | Session index | `<ClaudeData>\claude-code-sessions\<accountId>\<orgId>\local_<sessionId>.json` |
+| Deleted marker | `deleted_<sessionId>` next to the index entries |
 | Backups | `<ClaudeData>\claude-code-sessions-backups\<yyyyMMdd-HHmmss>` |
+| Scheduled task | `ClaudeSessionSync` |
 
 `<ClaudeData>` depends on how Claude Desktop was installed. When it is installed as an
 MSIX package, Windows redirects the app's writes to `%APPDATA%\Claude` into the package's
@@ -222,21 +282,40 @@ The script finds the right one by itself and prefers the second form, so it beha
 same inside and outside the package. `-Mode List` prints the path it used. The `.claude`
 folder is not redirected.
 
-## Differences between the two scripts
+</details>
+
+<details>
+<summary>Differences between the macOS and Windows scripts</summary>
 
 | | macOS | Windows |
 |---|---|---|
 | Restart order | Quits the app first (waits up to 30 s), syncs, then reopens it | Syncs, then force-closes every app process and reopens it |
 | `watch` | Polls the index once a second | Uses a file-system watcher |
 | Run at login | Launch agent | Scheduled task |
+| Automated tests | Yes | No |
 
-## Caveats
+</details>
 
-- Sync skips an account that has no organisation folder yet. Sign in with it once.
-- Claude Desktop may rewrite index files when it exits. Sync after closing it, or use the
-  restart option.
-- A conversation started under one account and continued under another is one shared
-  transcript. Do not open the same conversation in two app windows at once.
+<details>
+<summary>Details of an update</summary>
+
+An entry is updated when another account's copy has a later `lastActivityAt`. The whole
+entry is replaced, except for three keys that describe the signed-in account rather than
+the conversation: `remoteMcpServersConfig`, `enabledMcpTools` and `toolSurfaceSnapshot`.
+Those keep the target account's own values.
+
+If an account belongs to several organisations, new entries go into that account's most
+recently used organisation folder.
+
+</details>
+
+## Limits
+
+- It does not sign in, switch accounts, share credentials, or change any usage limit. It
+  only copies local index entries.
+- Checking that your use of several accounts is allowed by Anthropic's terms and by your
+  organisation's policy is up to you.
+- The Windows script is less tested than the macOS one.
 
 ## Tests
 

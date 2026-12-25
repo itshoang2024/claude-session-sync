@@ -117,6 +117,7 @@ class SyncTest(unittest.TestCase):
         out = self.run_script('sync', '--dry-run')
 
         self.assertIn('dry run: would copy 1', out)
+        self.assertNotIn('Restart Claude Desktop', out)     # nothing was written
         self.assertFalse((self.org_b / f'local_{S1}.json').exists())
         self.assertFalse(self.backups.exists())
 

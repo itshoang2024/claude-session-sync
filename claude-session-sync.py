@@ -321,7 +321,7 @@ def invoke_sync():
     else:
         ok(f'copied {copied}, updated {updated}, unchanged {skipped}{extra}')
 
-    if (copied or updated) and not args.restart_app:
+    if (copied or updated) and not args.restart_app and not args.dry_run:
         info('Restart Claude Desktop (Cmd+Q, not just closing the window) to see them.')
 
 # -------------------------------------------------------------- restart ----

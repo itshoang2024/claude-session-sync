@@ -376,7 +376,7 @@ function Invoke-Sync {
     if ($DryRun) { Write-Ok  "dry run: would copy $copied, update $updated, leave $skipped$extra" }
     else         { Write-Ok  "copied $copied, updated $updated, unchanged $skipped$extra" }
 
-    if ($copied -gt 0 -or $updated -gt 0) {
+    if (-not $DryRun -and ($copied -gt 0 -or $updated -gt 0)) {
         Write-Info 'Restart Claude Desktop (quit the tray icon too) to see them.'
     }
 }

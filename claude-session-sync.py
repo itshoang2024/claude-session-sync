@@ -39,9 +39,11 @@ import datetime as dt
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -76,6 +78,31 @@ def ok(m):   print(_c('32', f'[ ok ] {m}'), flush=True)
 def warn(m): print(_c('33', f'[warn] {m}'), flush=True)
 def err(m):  print(_c('31', f'[fail] {m}'), flush=True)
 
+# --------------------------------------------------------------- writing ----
+
+
+def write_file(dst, raw, like, times=False):
+    # Write next to dst and rename, so dst is always the old or the new file,
+    # never half of one (full disk, crash, power loss). The random temp name
+    # keeps two syncs running at once out of each other's way.
+    fd, tmp = tempfile.mkstemp(prefix='.sync-', suffix='.tmp', dir=str(Path(dst).parent))
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        (shutil.copystat if times else shutil.copymode)(like, tmp)
+        os.replace(tmp, dst)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def copy_file(src, dst):
+    write_file(dst, Path(src).read_bytes(), like=src, times=True)
+    return dst
+
 # ------------------------------------------------------------ discovery ----
 
 
@@ -93,25 +120,30 @@ def has_transcript(ids, cli_session_id):
 
 def read_session_index(path):
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        raw = path.read_bytes()
+        data = json.loads(raw.decode('utf-8'))
+        if not isinstance(data, dict) or not isinstance(data.get('cliSessionId') or '', str):
+            raise ValueError('not a session index')
+        stamp = int(data.get('lastActivityAt') or data.get('lastFocusedAt') or data.get('createdAt')
+                    or path.stat().st_mtime * 1000)
+        activity = int(data.get('lastActivityAt') or 0)
+    except (OSError, ValueError, TypeError, OverflowError):
         warn(f'unreadable, skipped: {path}')
         return None
 
-    stamp = (data.get('lastActivityAt') or data.get('lastFocusedAt') or data.get('createdAt')
-             or int(path.stat().st_mtime * 1000))
     return {
         'session_id': data.get('sessionId') or path.stem,
         'cli_session_id': data.get('cliSessionId') or '',
         'title': data.get('title') or '(untitled)',
         'cwd': data.get('cwd') or '',
         'archived': bool(data.get('isArchived')),
-        'stamp': int(stamp),
+        'stamp': stamp,
         # Last turn in the conversation. Unlike stamp, focusing a session in
         # the app does not move it, so it says whose copy is further along.
-        'activity': int(data.get('lastActivityAt') or 0),
+        'activity': activity,
         'file_name': path.name,
         'full_name': path,
+        'raw': raw,
     }
 
 
@@ -124,6 +156,7 @@ def get_accounts():
         orgs = sorted((p for p in acc.iterdir() if p.is_dir()),
                       key=lambda p: p.stat().st_mtime, reverse=True)
         sessions = []
+        unreadable = set()
         for org in orgs:
             for f in sorted(org.glob('local_*.json')):
                 if not f.is_file():
@@ -133,12 +166,15 @@ def get_accounts():
                     s['org_id'] = org.name
                     s['account_id'] = acc.name
                     sessions.append(s)
+                else:
+                    unreadable.add(f.name)
         accounts.append({
             'account_id': acc.name,
             'path': acc,
             'orgs': orgs,
             'target_org': orgs[0] if orgs else None,   # most recently used org
             'sessions': sessions,
+            'unreadable': unreadable,
         })
     return accounts
 
@@ -161,19 +197,40 @@ def get_active_account_id():
 # --------------------------------------------------------------- backup ----
 
 
-def new_backup():
+def get_snapshots():
+    # Newest first. Only names this script makes: an unfinished snapshot
+    # (.partial-*) or a folder the user put here is never restored or pruned.
+    found = []
+    for p in BACKUP_ROOT.iterdir():
+        m = re.fullmatch(r'(\d{8}-\d{6})(?:-(\d+))?', p.name)
+        if m and p.is_dir():
+            found.append((m.group(1), int(m.group(2) or 0), p))
+    return [p for _, _, p in sorted(found, reverse=True)]
+
+
+def new_backup(protect=None):
+    """Snapshot the index tree. protect is a snapshot that must not be pruned."""
     if not SESSION_ROOT.is_dir():
         return None
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = dt.datetime.now().strftime('%Y%m%d-%H%M%S')
     dest, n = BACKUP_ROOT / stamp, 1
     while dest.exists():              # never merge into the snapshot being restored
         dest, n = BACKUP_ROOT / f'{stamp}-{n}', n + 1
-    shutil.copytree(SESSION_ROOT, dest)
+    partial = tempfile.mkdtemp(prefix='.partial-', dir=str(BACKUP_ROOT))
+    try:
+        shutil.copytree(SESSION_ROOT, partial, dirs_exist_ok=True)
+        os.rename(partial, dest)      # only a complete snapshot gets a real name
+    except BaseException as e:
+        shutil.rmtree(partial, ignore_errors=True)
+        if isinstance(e, OSError):
+            raise RuntimeError(f'backup failed, so nothing was changed: {e}')
+        raise
     ok(f'backup -> {dest}')
 
-    old = sorted((p for p in BACKUP_ROOT.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)
-    for o in old[args.keep_backups:]:
-        shutil.rmtree(o, ignore_errors=True)
+    for o in get_snapshots()[max(args.keep_backups, 1):]:     # never the one just taken
+        if o != protect:
+            shutil.rmtree(o, ignore_errors=True)
     return dest
 
 
@@ -183,7 +240,7 @@ def restore_backup():
     if args.backup_name:
         src = BACKUP_ROOT / args.backup_name
     else:
-        snaps = sorted((p for p in BACKUP_ROOT.iterdir() if p.is_dir()), key=lambda p: p.name, reverse=True)
+        snaps = get_snapshots()
         if not snaps:
             raise RuntimeError(f'no backups at {BACKUP_ROOT}')
         src = snaps[0]
@@ -194,8 +251,8 @@ def restore_backup():
     if args.dry_run:
         info('dry run, nothing written')
         return
-    new_backup()      # safety net for the current state
-    shutil.copytree(src, SESSION_ROOT, dirs_exist_ok=True)
+    new_backup(protect=src)      # safety net for the current state
+    shutil.copytree(src, SESSION_ROOT, copy_function=copy_file, dirs_exist_ok=True)
     ok('restored. restart Claude Desktop.')
 
 # ----------------------------------------------------------------- list ----
@@ -227,30 +284,49 @@ def show_list():
 ACCOUNT_KEYS = ('remoteMcpServersConfig', 'enabledMcpTools', 'toolSurfaceSnapshot')
 
 
+def is_newer(src, mine):
+    # The conversation moved on in another account (new turns, or a rewind that
+    # switched cliSessionId). --force also takes copies that only differ in
+    # focus time or title.
+    return src['activity'] > mine['activity'] or (args.force and src['stamp'] > mine['stamp'])
+
+
+# Both writers read the files again right before writing: the app may have changed,
+# created or deleted an entry since the scan. They return False if they left dst alone.
+
 def update_index(src_path, dst_path):
-    try:
-        data = json.loads(Path(src_path).read_text(encoding='utf-8'))
-        mine = json.loads(Path(dst_path).read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        shutil.copy2(src_path, dst_path)
-        return
+    src, mine = read_session_index(Path(src_path)), read_session_index(Path(dst_path))
+    if not src or not mine or not is_newer(src, mine):
+        return False
+    data, own = json.loads(src['raw']), json.loads(mine['raw'])
     for k in ACCOUNT_KEYS:
-        if k in mine:
-            data[k] = mine[k]
+        if k in own:
+            data[k] = own[k]
         else:
             data.pop(k, None)
-    tmp = Path(dst_path).with_name(Path(dst_path).name + '.sync-tmp')
-    tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
-    shutil.copymode(dst_path, tmp)
-    os.replace(tmp, dst_path)
+    try:
+        raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    except UnicodeEncodeError:        # half an emoji, from a title cut by length
+        raw = json.dumps(data, separators=(',', ':')).encode('ascii')
+    write_file(dst_path, raw, like=dst_path)
+    return True
+
+
+def copy_index(src_path, dst_path):
+    src = read_session_index(Path(src_path))
+    if not src or os.path.lexists(dst_path):
+        return False
+    write_file(dst_path, src['raw'], like=src_path, times=True)
+    return True
 
 
 def invoke_sync():
+    """Returns the number of entries that could not be written."""
     accounts = get_accounts()
     if len(accounts) < 2:
         warn(f'only {len(accounts)} account folder(s) found - nothing to mirror yet.')
         info('Sign in with the second account once, then run this again.')
-        return
+        return 0
 
     ids = get_transcript_ids()
 
@@ -265,7 +341,7 @@ def invoke_sync():
                 best[s['file_name']] = s
     info(f'{len(accounts)} accounts, {len(best)} distinct sessions')
 
-    copied = updated = skipped = tombstoned = 0
+    copied = updated = skipped = tombstoned = failed = 0
     backup_done = False
 
     def ensure_backup():
@@ -273,6 +349,16 @@ def invoke_sync():
         if not backup_done and not args.no_backup:
             new_backup()
             backup_done = True
+
+    def write(action, src, dst):
+        nonlocal failed
+        ensure_backup()
+        try:
+            return action(src, dst)
+        except OSError as e:
+            warn(f'could not write {dst}: {e.strerror or e}')
+            failed += 1
+            return None
 
     for a in accounts:
         if not a['target_org']:
@@ -288,21 +374,20 @@ def invoke_sync():
 
             if name in have:
                 mine = have[name]
-                # The conversation moved on in another account (new turns, or a
-                # rewind that switched cliSessionId). --force also takes copies
-                # that only differ in focus time or title.
-                newer = src['activity'] > mine['activity'] or (args.force and src['stamp'] > mine['stamp'])
-                if newer and src['full_name'] != mine['full_name']:
+                if is_newer(src, mine) and src['full_name'] != mine['full_name']:
                     moved = ''
                     if src['cli_session_id'] != mine['cli_session_id']:
                         moved = f"   [transcript {mine['cli_session_id'][:8]} -> {src['cli_session_id'][:8]}]"
                     info(f"update  {a['account_id']}: {src['title']}{moved}")
-                    if not args.dry_run:
-                        ensure_backup()
-                        update_index(src['full_name'], mine['full_name'])
-                    updated += 1
+                    done = args.dry_run or write(update_index, src['full_name'], mine['full_name'])
+                    updated += done is True
+                    skipped += done is False
                 else:
                     skipped += 1
+                continue
+
+            if name in a['unreadable']:       # warned about above; may be mid-write
+                skipped += 1
                 continue
 
             if name[len('local_'):-len('.json')] in deleted:
@@ -310,19 +395,21 @@ def invoke_sync():
                 continue
 
             info(f"copy    {a['account_id']}: {src['title']}   [{src['cwd']}]")
-            if not args.dry_run:
-                ensure_backup()
-                shutil.copy2(src['full_name'], dst)
-            copied += 1
+            done = args.dry_run or write(copy_index, src['full_name'], dst)
+            copied += done is True
+            skipped += done is False
 
     extra = f', deleted-here {tombstoned}' if tombstoned else ''
+    if failed:
+        extra += f', failed {failed}'
     if args.dry_run:
         ok(f'dry run: would copy {copied}, update {updated}, leave {skipped}{extra}')
     else:
-        ok(f'copied {copied}, updated {updated}, unchanged {skipped}{extra}')
+        (warn if failed else ok)(f'copied {copied}, updated {updated}, unchanged {skipped}{extra}')
 
     if (copied or updated) and not args.restart_app and not args.dry_run:
         info('Restart Claude Desktop (Cmd+Q, not just closing the window) to see them.')
+    return failed
 
 # -------------------------------------------------------------- restart ----
 
@@ -382,11 +469,13 @@ def invoke_watch():
             if cur == last:
                 continue
             time.sleep(args.debounce)     # let the app finish writing
+            # Taken before the sync, so a change the app makes during it is seen
+            # next time. Our own copies cause one more run, which finds nothing.
+            last = snapshot()
             try:
                 invoke_sync()
             except Exception as e:
                 err(str(e))
-            last = snapshot()             # ignore our own copies
     except KeyboardInterrupt:
         print()
         info('stopped')
@@ -400,7 +489,7 @@ def install_agent():
     AGENT_LOG.parent.mkdir(parents=True, exist_ok=True)
     plist = {
         'Label': AGENT_LABEL,
-        'ProgramArguments': ['/usr/bin/python3', str(script), 'sync', '--no-backup'],
+        'ProgramArguments': ['/usr/bin/python3', str(script), 'sync'],
         'RunAtLoad': True,
         'StandardOutPath': str(AGENT_LOG),
         'StandardErrorPath': str(AGENT_LOG),
@@ -450,6 +539,7 @@ def parse_args(argv):
 def main(argv=None):
     global args
     args = parse_args(argv)
+    sys.stdout.reconfigure(errors='backslashreplace')    # a title must not stop a run
 
     if sys.platform != 'darwin':
         err('this script is for macOS; on Windows use claude-session-sync.ps1')
@@ -478,10 +568,12 @@ def main(argv=None):
                     quit_claude_desktop()
             elif app_running():
                 warn('Claude Desktop is running; it may rewrite the index on exit. Restart it after this sync.')
-            invoke_sync()
+            failed = invoke_sync()
             if args.restart_app and not args.dry_run:
                 launch_claude_desktop()
-    except RuntimeError as e:
+            if failed:
+                return 1
+    except (RuntimeError, OSError) as e:
         err(str(e))
         return 1
     return 0
